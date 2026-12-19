@@ -9,8 +9,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: curl -fsS https://api.github.com/meta | jq -r '.hooks[]' > subnets/github-hooks
-      - run: |
+
+      - name: Fetch hook IPs
+        shell: bash   # explicit bash = -eo pipefail
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tmp=$(mktemp)
+          curl -fsS --retry 3 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            https://api.github.com/meta \
+            | jq -er '.hooks | if length > 0 then .[] else error("empty hooks list") end' > "$tmp"
+
+          # Every line must look like a CIDR (v4 or v6)
+          if grep -Evq '^[0-9a-fA-F:.]+/[0-9]{1,3}$' "$tmp"; then
+            echo "Unexpected content:"; cat "$tmp"; exit 1
+          fi
+
+          mv "$tmp" subnets/github-hooks
+
+      - name: Commit if changed
+        run: |
           git diff --quiet && exit 0
-          git config user.name github-actions; git config user.email github-actions@users.noreply.github.com
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
           git commit -am "Update GitHub hook IPs" && git push
